@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+sqlalchemy
+pydantic
+pydantic-settings
+google-generativeai
+python-multipart
+requests
+twilio
+python-dotenv
+sqlmodel
