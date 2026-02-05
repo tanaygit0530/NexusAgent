@@ -1,8 +1,11 @@
 import os
 import logging
 from typing import List
+from uuid import uuid4
+
 from fastapi import FastAPI, Depends, Request, Form, Response
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 from sqlmodel import Session
 from twilio.twiml.messaging_response import MessagingResponse
 
@@ -31,7 +34,9 @@ def on_startup():
 async def root():
     return {"message": "NexusAgent API is running"}
 
-# --- Webhook Endpoints ---
+# ------------------------------------------------------------------
+# Webhook Endpoints
+# ------------------------------------------------------------------
 
 @app.post("/webhooks/whatsapp")
 async def whatsapp_webhook(
@@ -52,75 +57,95 @@ async def whatsapp_webhook(
     resp = MessagingResponse()
 
     try:
-        # 1️⃣ Try normal pipeline
         ticket = await ticket_service.process_new_input(session, data)
 
-        # 2️⃣ HARD FALLBACK (CRITICAL)
-        if ticket is None:
-            logger.warning("⚠️ ticket_service returned None. Forcing ticket creation.")
-
-            from models import Ticket  # adjust import if needed
-
-            ticket = Ticket(
-                source="WhatsApp",
-                sender=From,
-                raw_content=Body,
-                external_id=MessageSid,
-                priority="Medium",
-                status="Open"
+        if ticket:
+            logger.info(f"✅ Ticket saved with ID {ticket.id}")
+            resp.message(
+                f"NexusAgent: Ticket #{ticket.id} created. "
+                f"Priority: {ticket.priority}. We are looking into it."
             )
+        else:
+            resp.message("NexusAgent: We received your request and are processing it.")
 
-            session.add(ticket)
-            session.commit()
-            session.refresh(ticket)
-
-        logger.info(f"✅ Ticket saved with ID {ticket.id}")
-
-        resp.message(
-            f"NexusAgent: Ticket #{ticket.id} created. "
-            f"Priority: {ticket.priority}. We are looking into it."
-        )
-
-    except Exception as e:
+    except Exception:
         logger.exception("❌ Error processing WhatsApp webhook")
-
-        # LAST-RESORT RESPONSE (Twilio must always get XML)
-        resp.message(
-            "NexusAgent: We received your message. "
-            "An agent will review it shortly."
-        )
+        resp.message("NexusAgent: We received your message. An agent will review it shortly.")
 
     return Response(content=str(resp), media_type="application/xml")
 
 
+@app.post("/webhooks/generic")
+async def generic_webhook(
+    payload: TicketCreateSchema,
+    session: Session = Depends(get_session)
+):
+    logger.info(f"📩 Generic webhook received from {payload.source}")
+    ticket = await ticket_service.process_new_input(session, payload)
+    return {
+        "status": "success",
+        "ticket_id": ticket.id if ticket else None,
+        "message": "Ticket processed successfully"
+    }
+
+
 @app.post("/webhooks/email")
 async def email_webhook(payload: dict, session: Session = Depends(get_session)):
-    """Generic Email Webhook (Example for SendGrid/Mailgun)"""
-    # Note: Structure depends on the provider. This is a generic mapping.
     data = TicketCreateSchema(
         source="Email",
         sender=payload.get("from", "unknown@example.com"),
         raw_content=f"Subject: {payload.get('subject', '')}\n\n{payload.get('body', '')}",
         external_id=payload.get("message_id", "unknown")
     )
-    
+
     ticket = await ticket_service.process_new_input(session, data)
     return {"status": "success", "ticket_id": ticket.id if ticket else None}
 
-# --- Dashboard Endpoints ---
+# ------------------------------------------------------------------
+# ✅ NEW: Email REST API (used by n8n / Gmail)
+# ------------------------------------------------------------------
+
+class EmailTicketRequest(BaseModel):
+    email: str
+    subject: str
+    description: str
+
+
+@app.post("/api/tickets")
+async def create_email_ticket(
+    payload: EmailTicketRequest,
+    session: Session = Depends(get_session)
+):
+    data = TicketCreateSchema(
+        source="Email",
+        sender=payload.email,
+        raw_content=f"Subject: {payload.subject}\n\n{payload.description}",
+        external_id=str(uuid4())
+    )
+
+    ticket = await ticket_service.process_new_input(session, data)
+
+    return {
+        "status": "success",
+        "ticket_id": ticket.id if ticket else None
+    }
+
+# ------------------------------------------------------------------
+# Dashboard Endpoints
+# ------------------------------------------------------------------
 
 @app.get("/tickets", response_model=List[TicketResponse])
 async def get_tickets(session: Session = Depends(get_session)):
     tickets = ticket_service.get_all_tickets(session)
-    # Convert datetime to string for response model
     for t in tickets:
         t.created_at = t.created_at.isoformat()
     return tickets
 
+
 @app.get("/logs")
 async def get_logs(session: Session = Depends(get_session)):
-    logs = ticket_service.get_logs(session)
-    return logs
+    return ticket_service.get_logs(session)
+
 
 @app.get("/stats")
 async def get_stats(session: Session = Depends(get_session)):
@@ -131,6 +156,7 @@ async def get_stats(session: Session = Depends(get_session)):
         "resolved": len([t for t in tickets if t.status == "Resolved"]),
         "high_priority": len([t for t in tickets if t.priority == "High"])
     }
+
 
 if __name__ == "__main__":
     import uvicorn
