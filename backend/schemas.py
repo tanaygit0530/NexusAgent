@@ -20,6 +20,7 @@ class TicketResponse(BaseModel):
     sender: str
     category: str
     description: str
+    raw_content: str | None 
     priority: str
     sentiment: str
     status: str

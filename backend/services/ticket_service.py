@@ -11,7 +11,7 @@ class TicketService:
             event_type="Ingestion",
             status="Success",
             message=f"Received input from {data.source}",
-            details=f"Sender: {data.sender}"
+            details=f"Sender: {data.sender} | Raw Content: {data.raw_content[:200]}"
         )
         session.add(log_ingest)
         session.commit()
@@ -29,7 +29,7 @@ class TicketService:
                 event_type="AI_Extraction",
                 status="Failed",
                 message="AI extraction failed or request flagged as non-IT. Creating generic ticket.",
-                details=str(extraction) if extraction else "AI Service Error"
+                details=str(extraction) if extraction else "AI Service Error (Gemini Key may be missing)"
             )
             session.add(log_ai)
             session.commit()
@@ -41,7 +41,7 @@ class TicketService:
                 sender=data.sender,
                 raw_content=data.raw_content,
                 category="General",
-                description=data.raw_content[:100],
+                description=data.raw_content[:100] if data.raw_content else "No issue summary provided (Check logs)",
                 priority="Medium",
                 sentiment="Neutral",
                 status="Open"

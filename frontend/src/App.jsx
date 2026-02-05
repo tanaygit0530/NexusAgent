@@ -181,7 +181,7 @@ function App() {
                               </div>
                             </td>
                             <td className="px-6 py-4">
-                              <p className="text-sm font-medium text-slate-700 truncate max-w-[200px]">{ticket.description}</p>
+                              <p className="text-sm font-medium text-slate-700 truncate max-w-[200px]">{ticket.description || ticket.raw_content}</p>
                               <p className="text-xs text-slate-400">{new Date(ticket.created_at).toLocaleTimeString()}</p>
                             </td>
                             <td className="px-6 py-4">
@@ -262,7 +262,7 @@ function App() {
                       <tr key={ticket.id} className="hover:bg-slate-50 transition-colors">
                         <td className="px-6 py-4 text-sm font-bold">#{ticket.id}</td>
                         <td className="px-6 py-4 text-sm font-medium">{ticket.source}</td>
-                        <td className="px-6 py-4 text-sm text-slate-600">{ticket.description}</td>
+                        <td className="px-6 py-4 text-sm text-slate-600">{ticket.description || ticket.raw_content}</td>
                         <td className="px-6 py-4 text-sm text-slate-500">{ticket.sender}</td>
                         <td className="px-6 py-4">
                           <span className={cn(

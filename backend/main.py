@@ -93,6 +93,79 @@ async def whatsapp_webhook(
     return Response(content=str(resp), media_type="application/xml")
 
 
+@app.post("/webhooks/n8n")
+async def n8n_intake(payload: dict, session: Session = Depends(get_session)):
+    """Generic intake endpoint for n8n.
+    Payload format: { "source": "n8n", "sender": "user@example.com", "content": "issue description" }
+    """
+    logger.info(f"📩 Received intake from n8n: {payload}")
+    
+    # 1. Determine Sender first
+    sender = str(payload.get("sender") or payload.get("from") or payload.get("email") or "anonymous")
+    
+    # 2. Greedy content detection
+    raw_text = ""
+    # Priority 1: Trusted keys
+    content_keys = ["content", "message", "text", "body", "issue", "problem", "description", "subject"]
+    for key, value in payload.items():
+        if key.lower() in content_keys and value:
+            raw_text = str(value)
+            break
+            
+    # Priority 2: If found text is basically the same as sender, or too short, keep looking
+    if not raw_text or len(raw_text.strip()) < 3 or raw_text.lower() == sender.lower():
+        # Look for the longest string value in the payload that isn't the sender
+        potential_contents = [
+            str(v) for v in payload.values() 
+            if isinstance(v, str) and len(v) > 2 and v.lower() != sender.lower()
+        ]
+        if potential_contents:
+            # Pick the longest string as it's likely the actual issue description
+            raw_text = max(potential_contents, key=len)
+            
+    # Priority 3: Final fallback to anything stringy
+    if not raw_text:
+        for v in payload.values():
+            if isinstance(v, str) and len(v) > 0:
+                raw_text = v
+                break
+
+    # 3. Validation Guardrail (No empty/junk tickets)
+    if not raw_text or len(raw_text.strip()) < 5:
+        logger.warning(f"🚫 Rejecting empty/short intake from {sender}")
+        return {
+            "status": "rejected",
+            "message": "Content too short to identify an IT issue. Please provide more detail."
+        }
+    
+    data = TicketCreateSchema(
+        source=payload.get("source", "n8n"),
+        sender=sender,
+        raw_content=raw_text,
+        external_id=str(payload.get("id", f"n8n-{os.urandom(4).hex()}"))
+    )
+    
+    try:
+        # AI Enrichment is built-in to process_new_input
+        ticket = await ticket_service.process_new_input(session, data)
+        
+        # 4. Return Enrichment results (The AI "Brain" response)
+        # This allows n8n to send a "Smart Reply" like: "I've flagged this as a Hardware issue..."
+        return {
+            "status": "success", 
+            "ticket_id": ticket.id,
+            "ai_insights": {
+                "category": ticket.category,
+                "priority": ticket.priority,
+                "sentiment": ticket.sentiment,
+                "suggested_action": "Ticket assigned to IT Dept" if ticket.priority == "High" else "Added to queue"
+            },
+            "message": f"NexusAgent: Ticket #{ticket.id} created. Priority: {ticket.priority}."
+        }
+    except Exception as e:
+        logger.exception("❌ Error processing n8n intake")
+        return {"status": "error", "message": "Backend processing failed"}
+
 @app.post("/webhooks/email")
 async def email_webhook(payload: dict, session: Session = Depends(get_session)):
     """Generic Email Webhook (Example for SendGrid/Mailgun)"""
@@ -109,13 +182,16 @@ async def email_webhook(payload: dict, session: Session = Depends(get_session)):
 
 # --- Dashboard Endpoints ---
 
-@app.get("/tickets", response_model=List[TicketResponse])
+@app.get("/tickets")
 async def get_tickets(session: Session = Depends(get_session)):
     tickets = ticket_service.get_all_tickets(session)
-    # Convert datetime to string for response model
+    # Return as list of dicts to avoid issues with manual attribute mutation in SQLModel
+    results = []
     for t in tickets:
-        t.created_at = t.created_at.isoformat()
-    return tickets
+        ticket_dict = t.dict()
+        ticket_dict["created_at"] = t.created_at.isoformat()
+        results.append(ticket_dict)
+    return results
 
 @app.get("/logs")
 async def get_logs(session: Session = Depends(get_session)):
@@ -125,11 +201,23 @@ async def get_logs(session: Session = Depends(get_session)):
 @app.get("/stats")
 async def get_stats(session: Session = Depends(get_session)):
     tickets = ticket_service.get_all_tickets(session)
+    
+    # Calculate more interesting stats for the judges
+    categories = [t.category for t in tickets]
+    top_category = max(set(categories), key=categories.count) if categories else "N/A"
+    
+    sentiments = [t.sentiment for t in tickets]
+    avg_sentiment = "Negative" if sentiments.count("Negative") > (len(sentiments) * 0.4) else "Neutral"
+    if sentiments.count("Positive") > (len(sentiments) * 0.5):
+        avg_sentiment = "Positive"
+
     return {
         "total": len(tickets),
         "open": len([t for t in tickets if t.status == "Open"]),
         "resolved": len([t for t in tickets if t.status == "Resolved"]),
-        "high_priority": len([t for t in tickets if t.priority == "High"])
+        "high_priority": len([t for t in tickets if t.priority == "High"]),
+        "top_category": top_category,
+        "avg_sentiment": avg_sentiment
     }
 
 if __name__ == "__main__":
